@@ -147,12 +147,15 @@ jobs:
     runs-on: ubuntu-latest
     # 依赖 lint 和 test 都过了再构建，别在坏代码上浪费构建时间
     needs: [lint, test]
-    # Dockerfile 还没写（计划中的第三项）：文件存在才跑这一步，
-    # 所以现在这个 job 会自动跳过，将来加上 Dockerfile 后无需改 CI 就自动启用
-    if: ${{ hashFiles('Dockerfile') != '' }}
     steps:
       - uses: actions/checkout@v4
 
       - name: 构建镜像
         # 只 build 不 push：验证 Dockerfile 能正常构建，不占用镜像仓库
+        #
+        # Dockerfile 还没写（计划中的第三项）。注意 hashFiles() 不能用在 job 级 if
+        # —— GitHub 只允许它在 step 级使用（写错会让整个 workflow 判为无效），
+        # 所以判断放在 step 上：没有 Dockerfile 时这一步自动跳过，
+        # 将来补上 Dockerfile 后无需改 CI 就自动启用。
+        if: ${{ hashFiles('Dockerfile') != '' }}
         run: docker build -t docmind:ci .
