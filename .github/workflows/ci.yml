@@ -1,0 +1,158 @@
+name: CI
+
+# 什么时候触发
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  # 允许在 GitHub 页面上手动触发一次
+  workflow_dispatch:
+
+# 同一分支的新提交会取消正在跑的旧任务，避免浪费资源
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: 代码规范
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装 ruff
+        run: pip install ruff
+
+      # check 管逻辑问题（未使用的 import、变量遮蔽等）
+      # format --check 管格式统一，改了格式就不让合并
+      - name: ruff check
+        run: ruff check app tests bench
+
+      - name: ruff format --check
+        run: ruff format --check app tests bench
+
+  test:
+    name: 测试 (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.12 是主力版本；3.13 用来提前发现新版本的兼容问题
+        python-version: ["3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          # 缓存 key 用依赖文件内容做哈希，依赖变了自动失效
+          cache-dependency-path: |
+            pyproject.toml
+            requirements-ci.txt
+
+      - name: 安装依赖
+        # 分两步：先按 requirements-ci.txt 装测试依赖，再以 --no-deps 装项目本身。
+        # 这样能跳过 chromadb / sentence-transformers / torch（测试里都用 Fake 替代），
+        # 省掉 200MB+ 下载和两三分钟构建时间。
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-ci.txt
+          pip install -e . --no-deps
+
+      - name: 冒烟测试：应用能否导入
+        # 单独一步：导入失败时能立刻看出是环境问题而不是测试逻辑问题。
+        # 顺带校验 OpenAPI 能正常生成（说明所有 router 都挂载成功）。
+        # 注意统计业务接口要用 openapi()，app.routes 只含顶层挂载点（只有 6 条）。
+        env:
+          DOCMIND_LLM_STUB: "true"
+        run: |
+          python -c "
+          from app.main import app
+          spec = app.openapi()
+          n = sum(len(ops) for ops in spec['paths'].values())
+          assert n == 13, f'接口数不对：{n}'
+          print(f'导入成功，业务接口数：{n}')
+          "
+
+      - name: 运行测试
+        env:
+          # stub 模式：测试不需要真实大模型 key
+          DOCMIND_LLM_STUB: "true"
+          # 测试用内存 SQLite 和 fakeredis，不需要外部服务
+          DOCMIND_ENV: "test"
+        run: pytest -v --tb=short
+
+  migration:
+    name: 数据库迁移
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements-ci.txt
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-ci.txt
+          pip install -e . --no-deps
+
+      # 这三步验证的是「迁移能在全新环境从零跑通，并且可回滚」，
+      # 光跑 pytest 覆盖不到 —— 测试用的是 create_all 建的内存库。
+      - name: 从空库升级到最新
+        run: |
+          export DOCMIND_DATABASE_URL="sqlite+aiosqlite:///$(pwd)/ci-migrate.db"
+          alembic upgrade head
+          python -c "
+          import sqlite3, os
+          c = sqlite3.connect('ci-migrate.db')
+          tables = sorted(r[0] for r in c.execute(\"SELECT name FROM sqlite_master WHERE type='table'\"))
+          print('表:', tables)
+          for t in ('users', 'documents', 'chunks', 'usage_logs', 'alembic_version'):
+              assert t in tables, f'缺少表 {t}'
+          print('空库升级 OK')
+          "
+
+      - name: 升级后结构应与模型一致
+        run: |
+          export DOCMIND_DATABASE_URL="sqlite+aiosqlite:///$(pwd)/ci-migrate.db"
+          # 输出 "No new upgrade operations detected" 才算通过
+          alembic check
+
+      - name: 回退到空库
+        run: |
+          export DOCMIND_DATABASE_URL="sqlite+aiosqlite:///$(pwd)/ci-migrate.db"
+          alembic downgrade base
+          python -c "
+          import sqlite3
+          c = sqlite3.connect('ci-migrate.db')
+          tables = sorted(r[0] for r in c.execute(\"SELECT name FROM sqlite_master WHERE type='table'\"))
+          assert tables == ['alembic_version'], f'回退后仍有业务表: {tables}'
+          print('回退 OK')
+          "
+
+  docker:
+    name: 镜像构建
+    runs-on: ubuntu-latest
+    # 依赖 lint 和 test 都过了再构建，别在坏代码上浪费构建时间
+    needs: [lint, test]
+    # Dockerfile 还没写（计划中的第三项）：文件存在才跑这一步，
+    # 所以现在这个 job 会自动跳过，将来加上 Dockerfile 后无需改 CI 就自动启用
+    if: ${{ hashFiles('Dockerfile') != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 构建镜像
+        # 只 build 不 push：验证 Dockerfile 能正常构建，不占用镜像仓库
+        run: docker build -t docmind:ci .

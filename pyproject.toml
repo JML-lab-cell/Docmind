@@ -1,0 +1,59 @@
+[project]
+name = "docmind"
+version = "0.1.0"
+description = "基于 FastAPI 的 RAG 知识库问答服务：文档解析、向量化检索、SSE 流式问答、token 计费"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "aiosqlite>=0.20.0",
+    "alembic>=1.14.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.6.0",
+    "python-multipart>=0.0.18",
+    "python-jose[cryptography]>=3.3.0",
+    "passlib[bcrypt]>=1.7.4",
+    "fakeredis>=2.26.0",
+    "httpx>=0.28.0",
+    "python-docx>=1.1.2",
+    "pypdf>=5.1.0",
+    "openai>=1.55.0",
+    "chromadb>=0.5.20",
+    "tiktoken>=0.8.0",
+]
+
+[project.optional-dependencies]
+embeddings = [
+    "sentence-transformers>=3.3.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
+    "anyio>=4.6.0",
+]
+# 注意：这里没有 ci 组。CI 需要「只装测试依赖、不拉 chromadb」，
+# 而 optional-dependencies 是追加语义，达不到这个效果。
+# CI 的依赖清单单独放在 requirements-ci.txt，配合 `pip install -e . --no-deps` 使用。
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "C4", "SIM"]
+ignore = ["B008", "N818"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]

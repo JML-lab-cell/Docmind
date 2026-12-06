@@ -1,0 +1,48 @@
+# CI 专用依赖：只装测试真正需要的包。
+#
+# 为什么单独一个文件而不是 pip install -e ".[ci]"：
+# pyproject 的 optional-dependencies 是「追加」语义，会连主依赖一起装，
+# 而主依赖里有 chromadb（连带 onnxruntime / grpcio / kubernetes 等）。
+# 测试里 embedding 和向量库都用 Fake 实现替代了（见 tests/test_retriever.py），
+# 装它们要多下 200MB+、多花两三分钟，纯浪费 CI 时间。
+#
+# 配套用法见 .github/workflows/ci.yml：
+#   pip install -r requirements-ci.txt
+#   pip install -e . --no-deps      # --no-deps 防止把主依赖再拉一遍
+
+# ---- Web 框架 ----
+fastapi>=0.115.0
+python-multipart>=0.0.18
+
+# ---- 数据层 ----
+sqlalchemy[asyncio]>=2.0.36
+aiosqlite>=0.20.0
+alembic>=1.14.0             # tests/test_migrations.py 要跑真实迁移
+
+# ---- 配置与校验 ----
+pydantic>=2.10.0
+pydantic-settings>=2.6.0
+email-validator>=2.2.0      # EmailStr 依赖
+python-dotenv>=1.0.1        # pydantic-settings 读 .env 依赖
+
+# ---- 鉴权 ----
+python-jose[cryptography]>=3.3.0
+passlib[bcrypt]>=1.7.4
+
+# ---- 缓存与限流（fakeredis 免装真 Redis）----
+fakeredis>=2.26.0
+
+# ---- 文档解析 ----
+python-docx>=1.1.2
+pypdf>=5.1.0
+
+# ---- 大模型与计费 ----
+openai>=1.55.0
+tiktoken>=0.8.0
+
+# ---- 测试与检查 ----
+pytest>=8.3.0
+pytest-asyncio>=0.24.0
+ruff>=0.8.0
+anyio>=4.6.0
+httpx>=0.28.0
