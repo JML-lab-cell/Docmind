@@ -12,6 +12,12 @@ dependencies = [
     "alembic>=1.14.0",
     "pydantic>=2.10.0",
     "pydantic-settings>=2.6.0",
+    # EmailStr 依赖它：注册/登录的邮箱字段校验。
+    # 注意这一项不能只写在 requirements-ci.txt 里 ——
+    # 镜像走的是 pip install ".[embeddings]"（即本文件），漏了会在生成 OpenAPI 时 ImportError。
+    "email-validator>=2.2.0",
+    # pydantic-settings 读 .env 用；显式列出，避免上游把它变成可选依赖后启动报错
+    "python-dotenv>=1.0.1",
     "python-multipart>=0.0.18",
     "python-jose[cryptography]>=3.3.0",
     "passlib[bcrypt]>=1.7.4",
