@@ -158,19 +158,52 @@ jobs:
         if: ${{ hashFiles('Dockerfile') != '' }}
         run: docker build --build-arg HF_ENDPOINT=https://huggingface.co -t docmind:ci .
 
+      - name: 镜像内环境诊断
+        # 把镜像里的 Python 版本、目录结构、关键依赖版本写进 step summary。
+        # 冒烟测试失败时光看 "exit code 1" 定位不了问题，这份信息能直接说明
+        # 是缺文件、缺依赖还是版本不对。
+        if: ${{ hashFiles('Dockerfile') != '' }}
+        run: |
+          {
+            echo "### 镜像内环境"
+            echo '```'
+            docker run --rm docmind:ci sh -c "python -V; echo '--- /app ---'; ls /app; echo '--- /app/app ---'; ls /app/app; echo '--- 关键依赖 ---'; pip list 2>/dev/null | grep -iE '^(fastapi|pydantic|chromadb|torch|sentence-transformers|sqlalchemy|alembic) '"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: 镜像内冒烟测试
         # 光 build 成功不够 —— 镜像里可能缺文件、缺依赖、目录没权限。
         # 这里真的在容器里导入应用并校验 OpenAPI，
         # 顺带验证非 root 用户下 /app/data 可写（导入时会创建目录）。
+        #
+        # 失败时除了正常日志，还把输出写进 step summary 并逐行发成 annotation：
+        # 下载 Actions 日志需要仓库管理员权限，而 annotation 是公开可读的，
+        # 这样不登录也能从 API 看到真正的报错。
         if: ${{ hashFiles('Dockerfile') != '' }}
         run: |
-          docker run --rm -e DOCMIND_LLM_STUB=true docmind:ci python -c "
+          set +e
+          OUT=$(docker run --rm -e DOCMIND_LLM_STUB=true docmind:ci python -c "
           from app.main import app
           spec = app.openapi()
           n = sum(len(ops) for ops in spec['paths'].values())
           assert n == 13, f'接口数不对：{n}'
           print(f'镜像内导入成功，业务接口数：{n}')
-          "
+          " 2>&1)
+          CODE=$?
+          set -e
+          printf '%s\n' "$OUT"
+          {
+            echo "### 镜像内冒烟测试（退出码 $CODE）"
+            echo '```'
+            printf '%s\n' "$OUT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$CODE" -ne 0 ]; then
+            printf '%s\n' "$OUT" | tail -8 | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error title=镜像内冒烟失败::$line"
+            done
+            exit "$CODE"
+          fi
 
       - name: 校验 compose 配置
         # docker compose config 会解析整份编排文件：
