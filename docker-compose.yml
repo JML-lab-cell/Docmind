@@ -1,0 +1,101 @@
+# DocMind 一键启动：应用 + PostgreSQL 之外的全部依赖
+#
+#   cp .env.example .env   # 填上真实的大模型 key
+#   docker compose up -d
+#   打开 http://localhost:8000/docs
+#
+# 拓扑：
+#   migrate ──(先跑完)──> app ──> redis   （限流 / 语义缓存 / 分布式锁 / token 配额）
+#                          └──> chroma  （向量库 Server 模式）
+#
+# 为什么必须用 Chroma Server 而不是嵌入式：
+# 嵌入式的底层是 SQLite，多进程或多实例并发读写同一个目录会报
+# "Could not connect to tenant default_tenant"。Server 模式才是可水平扩展的形态。
+
+services:
+  # 表结构迁移单独成一个一次性任务，不让应用自己改数据库。
+  # 生产环境多实例同时启动时并发改表结构是危险行为，
+  # 所以 DOCMIND_AUTO_MIGRATE=false，迁移由发布流程显式执行。
+  migrate:
+    build:
+      context: .
+    image: docmind:latest
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DOCMIND_ENV: prod
+      DOCMIND_AUTO_MIGRATE: "false"
+      DOCMIND_DATABASE_URL: sqlite+aiosqlite:////app/data/docmind.db
+    volumes:
+      - ./data:/app/data
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+  app:
+    build:
+      context: .
+    image: docmind:latest
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DOCMIND_ENV: prod
+      DOCMIND_DEBUG: "false"
+      DOCMIND_AUTO_MIGRATE: "false"
+      # 四个斜杠 = 绝对路径。默认配置用的是相对项目根目录的路径，
+      # 在容器里必须显式指到挂载点上，否则数据写进容器层，重建就丢。
+      DOCMIND_DATABASE_URL: sqlite+aiosqlite:////app/data/docmind.db
+      DOCMIND_UPLOAD_DIR: /app/data/uploads
+      DOCMIND_CHROMA_DIR: /app/data/chroma
+      # 默认是 fakeredis（进程内内存），多实例部署必须换成真 Redis，
+      # 否则限流计数、语义缓存、分布式锁在各实例之间互不可见。
+      DOCMIND_REDIS_URL: redis://redis:6379/0
+      DOCMIND_CHROMA_HOST: chroma
+      DOCMIND_CHROMA_PORT: "8000"
+      # 容器里按分配到的核数设置，避免 PyTorch 开满线程互相抢 CPU
+      DOCMIND_EMBED_THREADS: "4"
+    volumes:
+      - ./data:/app/data
+    ports:
+      - "8000:8000"
+    depends_on:
+      migrate:
+        # 迁移跑完并成功退出后应用才启动，避免应用启动时表还不存在
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      chroma:
+        condition: service_healthy
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    # 开启 AOF 持久化：重启后限流窗口和配额计数不至于全丢
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  chroma:
+    image: chromadb/chroma:latest
+    volumes:
+      - chroma_data:/chroma/chroma
+    healthcheck:
+      # Chroma 各版本的 heartbeat 路径不一致（v1/v2），这里只探测端口是否在监听，
+      # 足够保证「服务起来了」，真正的可用性由应用侧的重试兜底。
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  redis_data:
+  chroma_data:

@@ -1,0 +1,37 @@
+# 构建镜像时完全不需要的东西，全部排除，减小构建上下文、加快传输
+# 注意：README.md 必须保留 —— pyproject.toml 的 readme 字段引用它，缺了会导致构建失败
+
+.git
+.github
+.gitignore
+.dockerignore
+Dockerfile
+docker-compose.yml
+
+# 本地 Agent 工作记录与 IDE 配置
+.workbuddy
+.idea
+.vscode
+
+# 密钥绝不能进镜像
+.env
+.env.local
+
+# 运行时数据：数据库、上传文件、向量库都不进镜像（由 volume 挂载）
+data/
+*.db
+*.sqlite3
+
+# 测试、压测脚本、文档：运行时用不到
+tests/
+bench/
+BENCHMARK.md
+
+# Python 缓存与本地虚拟环境
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/

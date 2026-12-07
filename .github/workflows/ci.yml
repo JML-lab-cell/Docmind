@@ -151,11 +151,34 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: 构建镜像
-        # 只 build 不 push：验证 Dockerfile 能正常构建，不占用镜像仓库
+        # 只 build 不 push：验证 Dockerfile 能正常构建，不占用镜像仓库。
         #
-        # Dockerfile 还没写（计划中的第三项）。注意 hashFiles() 不能用在 job 级 if
-        # —— GitHub 只允许它在 step 级使用（写错会让整个 workflow 判为无效），
-        # 所以判断放在 step 上：没有 Dockerfile 时这一步自动跳过，
-        # 将来补上 Dockerfile 后无需改 CI 就自动启用。
+        # Dockerfile 里默认走 hf-mirror（国内镜像站），但 GitHub 的构建机在海外，
+        # 走官方源更快更稳，所以这里覆盖掉。
         if: ${{ hashFiles('Dockerfile') != '' }}
-        run: docker build -t docmind:ci .
+        run: docker build --build-arg HF_ENDPOINT=https://huggingface.co -t docmind:ci .
+
+      - name: 镜像内冒烟测试
+        # 光 build 成功不够 —— 镜像里可能缺文件、缺依赖、目录没权限。
+        # 这里真的在容器里导入应用并校验 OpenAPI，
+        # 顺带验证非 root 用户下 /app/data 可写（导入时会创建目录）。
+        if: ${{ hashFiles('Dockerfile') != '' }}
+        run: |
+          docker run --rm -e DOCMIND_LLM_STUB=true docmind:ci python -c "
+          from app.main import app
+          spec = app.openapi()
+          n = sum(len(ops) for ops in spec['paths'].values())
+          assert n == 13, f'接口数不对：{n}'
+          print(f'镜像内导入成功，业务接口数：{n}')
+          "
+
+      - name: 校验 compose 配置
+        # docker compose config 会解析整份编排文件：
+        # 语法错误、引用了不存在的服务、依赖关系成环都会在这里报出来，
+        # 比等真正 up 的时候才发现问题快得多。
+        # .env 不在仓库里（被 gitignore），用模板顶一下，否则 env_file 找不到。
+        if: ${{ hashFiles('docker-compose.yml') != '' }}
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          echo "compose 配置校验通过"

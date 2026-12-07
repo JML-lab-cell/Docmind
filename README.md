@@ -44,6 +44,34 @@ uvicorn app.main:app --reload
 零外部依赖即可启动：默认用 SQLite + fakeredis（Redis 的纯 Python 实现），
 接口行为与真实中间件一致，生产环境改 `.env` 里的两行 URL 即可切换到 PostgreSQL + Redis。
 
+### Docker 一键启动
+
+```bash
+cp .env.example .env      # 填入 DOCMIND_LLM_API_KEY
+docker compose up -d
+```
+
+打开 http://127.0.0.1:8000/docs 。
+
+编排里一共四个服务：
+
+| 服务 | 作用 | 关键点 |
+|---|---|---|
+| **migrate** | 一次性任务，跑 `alembic upgrade head` 后退出 | 迁移不由应用自己执行，避免多实例并发改表结构 |
+| **app** | FastAPI 应用 | 等 migrate 成功退出、Redis / Chroma 健康后才启动 |
+| **redis** | 限流、语义缓存、分布式锁、token 配额 | 多实例部署必须用真 Redis，fakeredis 的状态在进程间不共享 |
+| **chroma** | 向量库 Server 模式 | 嵌入式 Chroma 底层是 SQLite，多进程并发读写会失败 |
+
+镜像采用多阶段构建：依赖装在 builder 阶段的虚拟环境里，运行时镜像只拷虚拟环境和业务代码。
+PyTorch 强制装 CPU 版（省 2GB），embedding 模型在构建期预下载进镜像，所以容器启动即可用、不依赖运行时网络。
+服务以非 root 用户（uid 10001）运行，数据库和上传文件通过 `./data` 挂载到宿主机，重建容器不丢数据。
+
+想验证编排文件本身是否正确（不真的启动服务）：
+
+```bash
+docker compose config --quiet
+```
+
 ## 接口一览
 
 ```
@@ -97,13 +125,17 @@ event: error   → 中途出错（仅异常时出现）
 ```
 app/
 ├── main.py              应用装配：中间件、路由、生命周期
-├── core/                配置、数据库、Redis、鉴权、异常、日志
+├── core/                配置、数据库、Redis、鉴权、异常、日志、启动迁移
 ├── middleware/          请求上下文（request_id）、滑动窗口限流
 ├── models/              ORM 模型：User / Document / Chunk / UsageLog
 ├── schemas/             Pydantic 请求响应模型
 ├── services/            业务逻辑：解析、切片、向量化、检索、LLM、缓存、额度
 └── api/v1/              路由层
-tests/                   pytest 测试（37 个用例）
+migrations/              Alembic 迁移脚本（4 表 9 索引）
+tests/                   pytest 测试（52 个用例）
+bench/                   异步压测脚本
+Dockerfile               多阶段构建：CPU 版 torch、embedding 模型预置、非 root 运行
+docker-compose.yml       app + migrate + redis + chroma 四个服务
 ```
 
 ## 性能
@@ -196,13 +228,14 @@ ruff format --check app tests bench migrations   # 格式统一
 
 ## CI
 
-每次 push 或提 PR，GitHub Actions 自动在干净环境跑三件事：
+每次 push 或提 PR，GitHub Actions 自动在干净环境跑四件事：
 
 | job | 做什么 | 为什么 |
 |---|---|---|
 | **lint** | `ruff check` + `ruff format --check` | 挡住未使用的 import、变量遮蔽、格式不统一 |
 | **test** | 在 Python 3.12 / 3.13 两个版本上装依赖、跑全部用例 | 3.13 用来提前发现新版本兼容问题 |
-| **docker** | `docker build`（Dockerfile 存在时才跑） | 验证镜像能正常构建 |
+| **migration** | 空库 `upgrade head` → `alembic check` → `downgrade base` | pytest 用的是内存库，覆盖不到「从零迁移」和「可回滚」 |
+| **docker** | `docker build` → 镜像内导入应用并校验接口数 → `docker compose config` | 只 build 成功不够，镜像里可能缺文件、缺权限、编排文件可能写错 |
 
 CI 装依赖只走 `requirements-ci.txt` + `pip install -e . --no-deps`，
 故意跳过 chromadb / sentence-transformers / torch——测试里这些都用 Fake 实现替代了，
@@ -223,7 +256,7 @@ DOCMIND_LLM_STUB=true .venv-ci/Scripts/pytest -q
 - [x] Chroma Server 模式（多进程部署必需）
 - [x] GitHub Actions CI
 - [x] Alembic 数据库迁移
-- [ ] Docker Compose 一键启动
+- [x] Docker Compose 一键启动
 - [ ] embedding 请求级批处理（预计单进程吞吐再提升数倍）
 - [ ] 混合检索（向量 + BM25，RRF 融合）
 - [ ] cross-encoder 重排序
